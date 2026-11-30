@@ -113,6 +113,18 @@ object VpnRuntime {
         }
     }
 
+    fun clearBackendConnection() {
+        policyEngine.updateBackendConfig(BackendConfigSnapshot())
+        _uiState.update {
+            it.copy(
+                isSyncing = false,
+                backendConnected = false,
+                lastSyncLabel = null,
+                activeRuleCount = policyEngine.getAllActiveBlockedDomains().size
+            )
+        }
+    }
+
     fun clearLogs() {
         policyEngine.clearDebounceHistory()
         _uiState.update {

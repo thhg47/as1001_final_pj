@@ -36,9 +36,11 @@ import androidx.compose.ui.unit.dp
 import com.example.parentalcontrol.data.DeviceStore
 import com.example.parentalcontrol.network.ApiClient
 import com.example.parentalcontrol.network.ApiException
+import com.example.parentalcontrol.ui.vpn.VpnDashboardSection
 import com.example.parentalcontrol.usage.AppUsage
 import com.example.parentalcontrol.usage.UsagePermission
 import com.example.parentalcontrol.usage.UsageRepository
+import com.example.parentalcontrol.vpn.VpnController
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,6 +50,7 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity() {
 
     private lateinit var store: DeviceStore
+    private lateinit var vpnController: VpnController
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var hasPermission by mutableStateOf(false)
@@ -61,6 +64,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = DeviceStore(this)
+        vpnController = VpnController(this)
+        if (store.isPaired) {
+            vpnController.configureBackend(store.serverUrl, store.deviceToken.orEmpty())
+        }
         serverUrl = store.serverUrl
         setContent {
             MaterialTheme {
@@ -73,6 +80,7 @@ class MainActivity : ComponentActivity() {
                         status = status,
                         busy = busy,
                         usage = usage,
+                        vpnController = vpnController,
                         onOpenSettings = { UsagePermission.openUsageAccessSettings(this) },
                         onPair = { url, pin -> pairDevice(url, pin) },
                         onHeartbeat = { sendHeartbeat() },
@@ -110,6 +118,7 @@ class MainActivity : ComponentActivity() {
                     paired = true
                     busy = false
                     status = "Ghép nối thành công: ${r.deviceId}"
+                    vpnController.configureBackend(cleanUrl, r.deviceToken)
                 }
             } catch (e: Exception) {
                 mainHandler.post {
@@ -134,6 +143,7 @@ class MainActivity : ComponentActivity() {
                     usage = list
                     limitHours = limit
                     status = "Đã gửi $minutes phút lúc $time"
+                    vpnController.syncBackendNow()
                 }
             } catch (e: ApiException) {
                 mainHandler.post {
@@ -141,6 +151,7 @@ class MainActivity : ComponentActivity() {
                         store.clearPairing()
                         paired = false
                         status = "Thiết bị không còn được ghép nối. Nhập PIN mới."
+                        vpnController.configureBackend(store.serverUrl, "", syncImmediately = false)
                     } else {
                         status = "Gửi lỗi: ${e.message}"
                     }
@@ -155,6 +166,7 @@ class MainActivity : ComponentActivity() {
         store.clearPairing()
         paired = false
         status = "Đã hủy ghép nối trên máy này"
+        vpnController.configureBackend(store.serverUrl, "", syncImmediately = false)
     }
 }
 
@@ -167,6 +179,7 @@ fun MainScreen(
     status: String,
     busy: Boolean,
     usage: List<AppUsage>,
+    vpnController: VpnController,
     onOpenSettings: () -> Unit,
     onPair: (String, String) -> Unit,
     onHeartbeat: () -> Unit,
@@ -191,7 +204,15 @@ fun MainScreen(
         when {
             !hasPermission -> PermissionPart(onOpenSettings)
             !paired -> PairPart(serverUrl, status, busy, onPair)
-            else -> DashboardPart(serverUrl, limitHours, status, usage, onHeartbeat, onUnpair)
+            else -> DashboardPart(
+                serverUrl = serverUrl,
+                limitHours = limitHours,
+                status = status,
+                usage = usage,
+                vpnController = vpnController,
+                onHeartbeat = onHeartbeat,
+                onUnpair = onUnpair
+            )
         }
     }
 }
@@ -255,6 +276,7 @@ fun DashboardPart(
     limitHours: Int,
     status: String,
     usage: List<AppUsage>,
+    vpnController: VpnController,
     onHeartbeat: () -> Unit,
     onUnpair: () -> Unit
 ) {
@@ -273,6 +295,10 @@ fun DashboardPart(
                 Button(onClick = onHeartbeat) { Text("Gửi ngay") }
                 OutlinedButton(onClick = onUnpair) { Text("Hủy ghép nối") }
             }
+            Spacer(Modifier.height(12.dp))
+        }
+        item {
+            VpnDashboardSection(controller = vpnController)
             Spacer(Modifier.height(12.dp))
         }
         items(usage) { app ->

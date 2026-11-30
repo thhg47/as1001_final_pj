@@ -54,7 +54,11 @@ class VpnController(activity: ComponentActivity) {
         syncImmediately: Boolean = true
     ) {
         VpnRuntime.backendBridge.configure(baseUrl, deviceToken)
-        if (syncImmediately && deviceToken.isNotBlank()) {
+        if (deviceToken.isBlank()) {
+            VpnRuntime.clearBackendConnection()
+            return
+        }
+        if (syncImmediately) {
             VpnRuntime.syncBackend(useHeartbeat = false)
         }
     }
