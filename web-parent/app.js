@@ -250,7 +250,7 @@ async function fetchDevicesFromBackend() {
       document.getElementById('input-daily-limit').value = appState.device.daily_limit_hours;
     }
   } catch {
-    // Offline fallback: giữ nguyên state hiện tại trong localStorage
+    // Giữ nguyên state hiện tại nếu tạm mất kết nối
   }
 }
 
@@ -275,15 +275,25 @@ function bindEvents() {
     updatePasswordChecklist(e.target.value);
   });
 
+  // Đăng nhập: tách riêng tài khoản Demo offline và đăng nhập thật qua Backend
   document.getElementById('form-login').addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = document.getElementById('login-email').value.trim().toLowerCase();
     const pass = document.getElementById('login-password').value;
 
-    // 1. Thử đăng nhập với Backend thật (cổng 8080)
+    // 1. Tài khoản demo offline riêng
+    if (email === DEMO_EMAIL && pass === 'Parent@123') {
+      const demoUser = { name: 'Demo', email: DEMO_EMAIL };
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(demoUser));
+      showMainView(demoUser);
+      return;
+    }
+
+    // 2. Đăng nhập thật với Backend (cổng 8080)
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
+      const timer = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -299,34 +309,23 @@ function bindEvents() {
           sessionStorage.setItem(TOKEN_KEY, token);
         }
         const userObj = {
-          name: data.user?.name || (email === DEMO_EMAIL ? 'Demo' : email.split('@')[0]),
+          name: data.user?.name || email.split('@')[0],
           email: email
         };
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(userObj));
         showMainView(userObj);
         return;
-      } else if (res.status === 401 || res.status === 400) {
-        showAuthMessage('Email hoặc mật khẩu không chính xác trên hệ thống.');
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        showAuthMessage(errData.detail || 'Email hoặc mật khẩu không chính xác trên Backend.');
         return;
       }
-    } catch {
-      // Backend chưa bật -> tự động chuyển sang xác thực cục bộ (localStorage)
+    } catch (err) {
+      showAuthMessage(`Không kết nối được tới Backend (${API_BASE_URL}). Kiểm tra lại server cổng 8080 hoặc CORS.`);
     }
-
-    // 2. Fallback cục bộ khi chạy Demo offline
-    const users = getUsers();
-    const matched = users.find((u) => u.email.toLowerCase() === email && u.password === pass);
-
-    if (!matched) {
-      showAuthMessage('Email hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại hoặc đăng ký tài khoản mới.');
-      return;
-    }
-
-    sessionStorage.removeItem(TOKEN_KEY);
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify(matched));
-    showMainView(matched);
   });
 
+  // Đăng ký tài khoản trên Backend
   document.getElementById('form-register').addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = document.getElementById('reg-name').value.trim();
@@ -343,37 +342,39 @@ function bindEvents() {
       return;
     }
 
-    // Thử gọi đăng ký lên Backend nếu có
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
-      await fetch(`${API_BASE_URL}/auth/register`, {
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, password: pass }),
         signal: controller.signal
       });
       clearTimeout(timer);
-    } catch {
-      // Bỏ qua nếu offline
-    }
 
-    const users = getUsers();
-    if (users.some((u) => u.email.toLowerCase() === email)) {
-      showAuthMessage('Email này đã được đăng ký. Vui lòng chuyển sang tab Đăng nhập.');
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        showAuthMessage(errData.detail || `Đăng ký thất bại trên Backend (HTTP ${res.status}).`);
+        return;
+      }
+    } catch {
+      showAuthMessage(`Không kết nối được tới Backend (${API_BASE_URL}) để đăng ký. Kiểm tra lại server cổng 8080 hoặc CORS.`);
       return;
     }
 
-    const newUser = { name, email, password: pass };
-    users.push(newUser);
-    saveUsers(users);
+    const users = getUsers();
+    if (!users.some((u) => u.email.toLowerCase() === email)) {
+      users.push({ name, email, password: pass });
+      saveUsers(users);
+    }
 
     document.getElementById('form-register').reset();
     updatePasswordChecklist('');
     document.getElementById('login-email').value = email;
     document.getElementById('login-password').value = pass;
     switchAuthMode('login');
-    showAuthMessage('Đăng ký thành công! Bạn có thể bấm Đăng nhập ngay bây giờ.', false);
+    showAuthMessage('Đăng ký tài khoản trên Backend thành công! Bấm Đăng nhập để tiếp tục.', false);
   });
 
   document.getElementById('btn-logout').addEventListener('click', () => {
@@ -404,35 +405,32 @@ function bindEvents() {
   document.getElementById('filter-label').addEventListener('change', renderLogs);
   document.getElementById('btn-run-predict').addEventListener('click', handleSimulatePredict);
 
-  // Nút Tạo mã mới -> gọi POST /api/v1/pairing/pin
+  // Nút Tạo mã mới -> gọi POST /api/v1/pairing/pin (báo lỗi rõ nếu server từ chối)
   document.getElementById('btn-new-pin').addEventListener('click', async () => {
     const pinEl = document.getElementById('text-pin');
     const token = getAuthToken();
 
-    if (token) {
-      try {
-        const res = await fetch(`${API_BASE_URL}/pairing/pin`, {
-          method: 'POST',
-          headers: getAuthHeaders()
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const rawPin = String(data.pin || data.code || '').replace(/\s+/g, '');
-          if (rawPin.length === 6) {
-            pinEl.textContent = `${rawPin.slice(0, 3)} ${rawPin.slice(3)}`;
-            return;
-          } else if (rawPin) {
-            pinEl.textContent = rawPin;
-            return;
-          }
-        }
-      } catch {
-        // Fallback random nếu rớt mạng
-      }
+    if (!token) {
+      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      pinEl.textContent = `${code.slice(0, 3)} ${code.slice(3)}`;
+      return;
     }
 
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    pinEl.textContent = `${code.slice(0, 3)} ${code.slice(3)}`;
+    try {
+      const res = await fetch(`${API_BASE_URL}/pairing/pin`, {
+        method: 'POST',
+        headers: getAuthHeaders()
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const rawPin = String(data.pin || data.code || '').replace(/\s+/g, '');
+        pinEl.textContent = rawPin.length === 6 ? `${rawPin.slice(0, 3)} ${rawPin.slice(3)}` : rawPin;
+      } else {
+        alert(`Lỗi tạo mã PIN từ server (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      alert('Không gọi được API tạo mã PIN. Kiểm tra kết nối tới cổng 8080.');
+    }
   });
 
   // Ô giới hạn giờ -> gọi PATCH /api/v1/devices/{id}
@@ -459,7 +457,7 @@ function bindEvents() {
             body: JSON.stringify({ daily_limit_hours: val })
           });
         } catch {
-          // Bỏ qua nếu offline
+          alert('Không đồng bộ được giới hạn giờ lên Backend. Kiểm tra kết nối cổng 8080.');
         }
       }
     }
@@ -736,7 +734,7 @@ async function handleSimulatePredict() {
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
+    const timer = setTimeout(() => controller.abort(), 3000);
     const res = await fetch(`${API_BASE_URL}/predict`, {
       method: 'POST',
       headers: getAuthHeaders(),
